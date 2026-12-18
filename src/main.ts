@@ -1,7 +1,7 @@
 import "@fontsource-variable/google-sans-flex/rond.css";
 import "@fontsource-variable/noto-sans-jp";
 import {
-  api, formatRuntime, imageUrl, login, logout, quickConnectFinish, quickConnectStart, session, streamUrls, TICKS,
+  api, canDirectPlay, formatRuntime, imageUrl, login, logout, quickConnectFinish, quickConnectStart, session, streamUrls, TICKS,
   type Item,
 } from "./api";
 import { h, icon, type IconName } from "./dom";
@@ -380,8 +380,7 @@ async function renderPlayer(id: string) {
   const playSessionId = crypto.randomUUID();
   const urls = streamUrls(item, playSessionId);
   const startSec = (item.UserData?.PlaybackPositionTicks ?? 0) / TICKS;
-  let offset = 0; // seconds already cut off by a transcoded stream
-  let transcoding = false;
+  let transcoding = !canDirectPlay(item);
 
   const video = h("video", { autoplay: true }) as HTMLVideoElement;
   const seek = h("input", { type: "range", min: 0, max: 1, step: 0.1, value: 0, "aria-label": "シーク" }) as HTMLInputElement;
@@ -404,7 +403,7 @@ async function renderPlayer(id: string) {
   const spinner = h("div", { class: "spin" }, loadingIndicator(true));
   const title = item.Type === "Episode" ? `${item.SeriesName} · ${item.Name}` : item.Name;
   const duration = () => (item.RunTimeTicks ? item.RunTimeTicks / TICKS : video.duration || 0);
-  const position = () => offset + video.currentTime;
+  const position = () => video.currentTime;
 
   const body = () => ({
     ItemId: item.Id, MediaSourceId: urls.sourceId, PlaySessionId: playSessionId,
@@ -413,13 +412,12 @@ async function renderPlayer(id: string) {
   });
 
   const source = (start: number) => {
-    offset = transcoding ? start : 0;
-    const base = transcoding ? urls.transcode + `&StartTimeTicks=${Math.floor(start * TICKS)}` : urls.direct;
-    video.src = base;
-    if (!transcoding && start) video.addEventListener("loadedmetadata", () => (video.currentTime = start), { once: true });
+    video.src = transcoding ? urls.transcode : urls.direct;
+    if (start) video.addEventListener("loadedmetadata", () => (video.currentTime = start), { once: true });
   };
 
-  const toggle = () => (video.paused ? void video.play() : video.pause());
+  const play = () => void video.play().catch(() => {});
+  const toggle = () => (video.paused ? play() : video.pause());
   const teardown = () => {
     clearInterval(reporter);
     document.removeEventListener("keydown", onKey);
@@ -465,8 +463,7 @@ async function renderPlayer(id: string) {
   };
   const jump = (d: number) => seekTo(Math.min(Math.max(position() + d, 0), duration()));
   const seekTo = (sec: number) => {
-    if (transcoding) { source(sec); void video.play(); }
-    else video.currentTime = sec;
+    video.currentTime = sec;
   };
 
   const sync = () => {
@@ -487,7 +484,7 @@ async function renderPlayer(id: string) {
   video.addEventListener("playing", () => (spinner.style.display = "none"));
   video.addEventListener("ended", () => (siblings.next ? open(siblings.next) : close()));
   video.addEventListener("error", () => {
-    if (!transcoding) { transcoding = true; source(position() || startSec); void video.play(); }
+    if (!transcoding) { transcoding = true; source(position() || startSec); play(); }
     else toast("この動画は再生できません");
   });
 

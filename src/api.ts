@@ -28,7 +28,11 @@ export interface Item {
     PlayedPercentage?: number;
     UnplayedItemCount?: number;
   };
-  MediaSources?: { Id: string }[];
+  MediaSources?: {
+    Id: string;
+    Container?: string;
+    MediaStreams?: { Type: string; Codec?: string; Profile?: string }[];
+  }[];
 }
 
 interface Page<T> {
@@ -231,19 +235,59 @@ export function imageUrl(item: Item, type: "Primary" | "Backdrop" | "Thumb", wid
   return `${session.server}/Items/${id}/Images/${path}?${qs({ maxWidth: width, tag, quality: 90 })}`;
 }
 
+const VIDEO_MIME: Record<string, string> = {
+  h264: "avc1.640028",
+  hevc: "hvc1.1.6.L153.B0",
+  av1: "av01.0.08M.08",
+  vp9: "vp09.00.10.08",
+  vp8: "vp8",
+};
+const AUDIO_MIME: Record<string, string> = {
+  aac: "mp4a.40.2",
+  mp3: "mp3",
+  ac3: "ac-3",
+  eac3: "ec-3",
+  opus: "opus",
+  flac: "flac",
+  vorbis: "vorbis",
+};
+
+// Whether the webview can play the source as-is
+export function canDirectPlay(item: Item) {
+  const src = item.MediaSources?.[0];
+  if (!src) return true;
+  const containers = (src.Container ?? "").split(",");
+  const mime = containers.some((c) => ["mp4", "m4v", "mov"].includes(c))
+    ? "video/mp4"
+    : containers.includes("webm") ? "video/webm" : "";
+  if (!mime) return false;
+  const v = document.createElement("video");
+  const ok = (type?: string, table?: Record<string, string>) => {
+    if (!type) return true;
+    const c = table?.[type.toLowerCase()];
+    return !!c && v.canPlayType(`${mime}; codecs="${c}"`) !== "";
+  };
+  return (src.MediaStreams ?? []).every((m) =>
+    m.Type === "Video" ? ok(m.Codec, VIDEO_MIME) : m.Type === "Audio" ? ok(m.Codec, AUDIO_MIME) : true,
+  );
+}
+
 export function streamUrls(item: Item, playSessionId: string) {
   const s = session!;
   const sourceId = item.MediaSources?.[0]?.Id ?? item.Id;
   const base = `${s.server}/Videos/${item.Id}`;
-  const common = { MediaSourceId: sourceId, api_key: s.token, PlaySessionId: playSessionId };
+  const common = { MediaSourceId: sourceId, ApiKey: s.token, PlaySessionId: playSessionId };
   return {
     sourceId,
     direct: `${base}/stream?${qs({ ...common, static: true })}`,
-    transcode: `${base}/stream.mp4?${qs({
+    transcode: `${base}/master.m3u8?${qs({
       ...common,
       VideoCodec: "h264",
       AudioCodec: "aac",
-      MaxAudioChannels: 2,
+      SegmentContainer: "ts",
+      MinSegments: 1,
+      BreakOnNonKeyFrames: true,
+      TranscodingMaxAudioChannels: 2,
       VideoBitRate: 12_000_000,
       AudioBitRate: 192_000,
     })}`,
